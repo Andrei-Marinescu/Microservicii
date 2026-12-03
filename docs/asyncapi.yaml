@@ -1,0 +1,295 @@
+asyncapi: 3.0.0
+info:
+  title: Evenimentele magazinului (Proiectul 4 – Integrare)
+  version: 1.0.0
+  description: |
+    Comunicarea asincronă dintre servicii, prin RabbitMQ.
+
+    * Toate evenimentele se publică în exchange-ul de tip topic `shop.events`; cheia de rutare este tipul evenimentului.
+    * Fiecare destinatar are propria coadă durabilă, legată după cheia de rutare (publicare–abonare).
+    * Mesajele sunt persistente, iar publicarea așteaptă confirmarea brokerului.
+    * Livrarea este „cel puțin o dată”: destinatarii rețin identificatorul `id` al mesajelor procesate (idempotență).
+    * După 3 reîncercări eșuate, mesajul ajunge în coada `<coadă>.dlq` prin exchange-ul `shop.events.dlx`.
+defaultContentType: application/json
+
+servers:
+  local:
+    host: localhost:5672
+    protocol: amqp
+    protocolVersion: 0.9.1
+    description: RabbitMQ pornit cu docker compose (interfața de administrare la http://localhost:15672).
+
+channels:
+  orderCreated:
+    address: order.created
+    title: Comandă creată
+    description: Publicat de Order Service (prin outbox tranzacțional) după salvarea unei comenzi.
+    messages:
+      orderCreated:
+        $ref: '#/components/messages/OrderCreated'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+
+  paymentCompleted:
+    address: payment.completed
+    title: Plată confirmată
+    description: Publicat de Payment Service după confirmarea plății (Stripe sandbox sau modul simulat).
+    messages:
+      paymentCompleted:
+        $ref: '#/components/messages/PaymentCompleted'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+
+operations:
+  publishOrderCreated:
+    action: send
+    title: Order Service publică OrderCreated
+    channel:
+      $ref: '#/channels/orderCreated'
+    messages:
+      - $ref: '#/channels/orderCreated/messages/orderCreated'
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: false
+        bindingVersion: 0.3.0
+
+  paymentServiceReceivesOrderCreated:
+    action: receive
+    title: Payment Service încasează plata (coada payment-service.order-created)
+    channel:
+      $ref: '#/channels/orderCreated'
+    messages:
+      - $ref: '#/channels/orderCreated/messages/orderCreated'
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+
+  notificationServiceReceivesOrderCreated:
+    action: receive
+    title: Notification Service trimite email-ul de confirmare (coada notification-service.order-created)
+    channel:
+      $ref: '#/channels/orderCreated'
+    messages:
+      - $ref: '#/channels/orderCreated/messages/orderCreated'
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+
+  publishPaymentCompleted:
+    action: send
+    title: Payment Service publică PaymentCompleted
+    channel:
+      $ref: '#/channels/paymentCompleted'
+    messages:
+      - $ref: '#/channels/paymentCompleted/messages/paymentCompleted'
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: false
+        bindingVersion: 0.3.0
+
+  orderServiceReceivesPaymentCompleted:
+    action: receive
+    title: Order Service marchează comanda ca plătită (coada order-service.payment-completed)
+    channel:
+      $ref: '#/channels/paymentCompleted'
+    messages:
+      - $ref: '#/channels/paymentCompleted/messages/paymentCompleted'
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+
+  notificationServiceReceivesPaymentCompleted:
+    action: receive
+    title: Notification Service trimite email și SMS (coada notification-service.payment-completed)
+    channel:
+      $ref: '#/channels/paymentCompleted'
+    messages:
+      - $ref: '#/channels/paymentCompleted/messages/paymentCompleted'
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+
+components:
+  messages:
+    OrderCreated:
+      name: OrderCreated
+      title: Comandă creată
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/OrderCreatedEnvelope'
+      examples:
+        - name: comanda-cu-doua-produse
+          payload:
+            id: 2f8e1d0c-6b1a-4f43-9a55-0f1f7e0c9b21
+            type: order.created
+            source: order-service
+            time: '2026-12-03T10:15:30.000+00:00'
+            correlationId: 4bf92f3577b34da6a3ce929d0e0e4736
+            data:
+              orderId: 8f5c3c4e-2d1b-4e8f-9a6b-1c2d3e4f5a6b
+              customerId: 3c1f0b2a-1111-2222-3333-444455556666
+              customerEmail: ana@example.com
+              customerPhone: '+40712345678'
+              amountCents: 60700
+              currency: ron
+              lines:
+                - productId: P-100
+                  name: Tastatură mecanică
+                  quantity: 1
+                  unitPriceCents: 34900
+                - productId: P-200
+                  name: Mouse wireless
+                  quantity: 2
+                  unitPriceCents: 12900
+              createdAt: '2026-12-03T10:15:30.000+00:00'
+
+    PaymentCompleted:
+      name: PaymentCompleted
+      title: Plată confirmată
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/PaymentCompletedEnvelope'
+      examples:
+        - name: plata-confirmata
+          payload:
+            id: 7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+            type: payment.completed
+            source: payment-service
+            time: '2026-12-03T10:15:32.000+00:00'
+            correlationId: 4bf92f3577b34da6a3ce929d0e0e4736
+            data:
+              orderId: 8f5c3c4e-2d1b-4e8f-9a6b-1c2d3e4f5a6b
+              paymentId: pi_3QxYzAbCdEfGhIjK
+              amountCents: 60700
+              currency: ron
+              provider: stripe
+              completedAt: '2026-12-03T10:15:32.000+00:00'
+
+  schemas:
+    EnvelopeHeader:
+      type: object
+      description: Câmpurile comune ale plicului (inspirat de CloudEvents).
+      required: [id, type, source, time]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Identificatorul unic al mesajului, folosit pentru idempotență.
+        type:
+          type: string
+          description: Tipul evenimentului; este și cheia de rutare.
+        source:
+          type: string
+          description: Serviciul care a publicat evenimentul.
+        time:
+          type: string
+          format: date-time
+        correlationId:
+          type: [string, 'null']
+          description: Identificatorul de corelare al cererii care a produs evenimentul.
+
+    OrderLine:
+      type: object
+      required: [productId, name, quantity, unitPriceCents]
+      properties:
+        productId:
+          type: string
+        name:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        unitPriceCents:
+          type: integer
+          description: Prețul unitar în subunități (bani).
+
+    OrderCreated:
+      type: object
+      required: [orderId, customerId, customerEmail, amountCents, currency, lines, createdAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          description: Identificatorul utilizatorului din Keycloak (claim-ul sub).
+        customerEmail:
+          type: string
+          format: email
+        customerPhone:
+          type: [string, 'null']
+          description: Număr în format internațional, pentru SMS.
+        amountCents:
+          type: integer
+        currency:
+          type: string
+          example: ron
+        lines:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OrderLine'
+        createdAt:
+          type: string
+          format: date-time
+
+    PaymentCompleted:
+      type: object
+      required: [orderId, paymentId, amountCents, currency, provider, completedAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        paymentId:
+          type: string
+          description: Identificatorul PaymentIntent din Stripe sau „sim_...” în modul simulat.
+        amountCents:
+          type: integer
+        currency:
+          type: string
+        provider:
+          type: string
+          enum: [stripe, simulated]
+        completedAt:
+          type: string
+          format: date-time
+
+    OrderCreatedEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeHeader'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/OrderCreated'
+
+    PaymentCompletedEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeHeader'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PaymentCompleted'

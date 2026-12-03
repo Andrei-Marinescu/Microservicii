@@ -1,0 +1,12 @@
+bin/
+obj/
+TestResults/
+*.db
+*.db-shm
+*.db-wal
+.env
+certs/
+.vs/
+.idea/
+*.user
+pacts/*.json

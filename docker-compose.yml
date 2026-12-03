@@ -1,0 +1,148 @@
+# Sistemul complet: 4 servicii .NET, RabbitMQ, Keycloak, Mailpit (SMTP de test) și, opțional, Stripe CLI.
+# Pornire: docker compose up --build
+name: integrare-microservicii
+
+x-keycloak-env: &keycloak-env
+  Keycloak__Authority: http://keycloak:8080/realms/shop
+  Keycloak__PublicAuthority: http://localhost:8080/realms/shop
+  Keycloak__ValidIssuers__0: http://localhost:8080/realms/shop
+
+services:
+  # Generează o singură dată autoritatea de certificare internă și certificatele pentru mTLS.
+  certs:
+    image: alpine:3.20
+    command: ["sh", "/scripts/generate-certs.sh", "/certs"]
+    volumes:
+      - ./scripts/generate-certs.sh:/scripts/generate-certs.sh:ro
+      - certs:/certs
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports:
+      - "5672:5672"
+      - "15672:15672" # interfața de administrare: guest / guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.7
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Emitentul token-urilor este adresa publică; serviciile ajung la Keycloak prin rețeaua internă.
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"status": "UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025" # interfața web cu email-urile trimise
+      - "1025:1025" # SMTP
+
+  inventory-service:
+    build:
+      context: .
+      dockerfile: src/InventoryService/Dockerfile
+    environment:
+      <<: *keycloak-env
+    volumes:
+      - certs:/certs:ro
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_healthy
+
+  order-service:
+    build:
+      context: .
+      dockerfile: src/OrderService/Dockerfile
+    environment:
+      <<: *keycloak-env
+      RabbitMq__HostName: rabbitmq
+    volumes:
+      - certs:/certs:ro
+      - order-data:/app/data
+    ports:
+      - "5001:8080"
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      inventory-service:
+        condition: service_started
+
+  payment-service:
+    build:
+      context: .
+      dockerfile: src/PaymentService/Dockerfile
+    environment:
+      <<: *keycloak-env
+      RabbitMq__HostName: rabbitmq
+      # Fără cheie: plată simulată. Cu o cheie de test (sk_test_...): Stripe sandbox.
+      Stripe__SecretKey: ${STRIPE_SECRET_KEY:-}
+      Stripe__WebhookSecret: ${STRIPE_WEBHOOK_SECRET:-}
+    ports:
+      - "5002:8080"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: src/NotificationService/Dockerfile
+    environment:
+      RabbitMq__HostName: rabbitmq
+      Smtp__Host: mailpit
+      Twilio__AccountSid: ${TWILIO_ACCOUNT_SID:-}
+      Twilio__AuthToken: ${TWILIO_AUTH_TOKEN:-}
+      Twilio__From: ${TWILIO_FROM:-}
+    ports:
+      - "5004:8080"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  # Opțional: retrimite webhook-urile Stripe (mediul de test) către Payment Service.
+  # Pornire: docker compose --profile stripe up
+  stripe-cli:
+    image: stripe/stripe-cli:latest
+    profiles: ["stripe"]
+    command: ["listen", "--api-key", "${STRIPE_SECRET_KEY:-}", "--forward-to", "payment-service:8080/webhooks/stripe"]
+    depends_on:
+      - payment-service
+
+volumes:
+  certs:
+  order-data:

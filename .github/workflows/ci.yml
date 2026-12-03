@@ -1,0 +1,137 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  build-test:
+    name: Compilare, teste unitare și teste de contract (Pact)
+    runs-on: ubuntu-latest
+    env:
+      PACT_BROKER_BASE_URL: ${{ secrets.PACT_BROKER_BASE_URL }}
+      PACT_BROKER_TOKEN: ${{ secrets.PACT_BROKER_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restaurare pachete
+        run: dotnet restore Integrare.slnx
+
+      - name: Compilare
+        run: dotnet build Integrare.slnx -c Release --no-restore
+
+      - name: Teste unitare
+        run: dotnet test Integrare.slnx -c Release --no-build --filter "Category=Unit"
+
+      - name: Teste de contract – consumatorii scriu contractele
+        run: dotnet test Integrare.slnx -c Release --no-build --filter "Category=PactConsumer"
+
+      - name: Teste de contract – furnizorii verifică contractele
+        run: dotnet test Integrare.slnx -c Release --no-build --filter "Category=PactProvider"
+
+      - name: Salvare contracte Pact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pacts
+          path: pacts/*.json
+          if-no-files-found: warn
+
+      - name: Publicare în Pact Broker și can-i-deploy (doar dacă există un broker configurat)
+        if: env.PACT_BROKER_BASE_URL != ''
+        run: |
+          docker run --rm -v "$PWD/pacts:/pacts" \
+            -e PACT_BROKER_BASE_URL -e PACT_BROKER_TOKEN \
+            pactfoundation/pact-cli:latest pact-broker publish /pacts \
+            --consumer-app-version "${{ github.sha }}" --branch "${{ github.ref_name }}"
+          for p in OrderService PaymentService NotificationService; do
+            docker run --rm -e PACT_BROKER_BASE_URL -e PACT_BROKER_TOKEN \
+              pactfoundation/pact-cli:latest pact-broker can-i-deploy \
+              --pacticipant "$p" --version "${{ github.sha }}" --to-environment production || true
+          done
+
+  asyncapi:
+    name: Validare documentație AsyncAPI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Validare docs/asyncapi.yaml
+        run: npx --yes @asyncapi/cli@latest validate docs/asyncapi.yaml
+
+  e2e:
+    name: Test end-to-end cu Docker Compose
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Construire și pornire sistem
+        run: docker compose up -d --build
+
+      - name: Test end-to-end
+        run: bash scripts/e2e.sh
+
+      - name: Export documentație OpenAPI
+        run: |
+          mkdir -p openapi
+          curl -fsS http://localhost:5001/swagger/v1/swagger.json | jq . > openapi/order-service.json
+          curl -fsS http://localhost:5002/swagger/v1/swagger.json | jq . > openapi/payment-service.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openapi
+          path: openapi/*.json
+
+      - name: Jurnalele containerelor (la eșec)
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Oprire
+        if: always()
+        run: docker compose down -v
+
+  publish-images:
+    name: Livrare – imagini Docker în GitHub Container Registry
+    needs: [e2e, asyncapi]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Construire și publicare
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          declare -A projects=(
+            [inventory-service]=InventoryService
+            [order-service]=OrderService
+            [payment-service]=PaymentService
+            [notification-service]=NotificationService
+          )
+          for name in "${!projects[@]}"; do
+            image="ghcr.io/$owner/integrare-$name"
+            docker build -f "src/${projects[$name]}/Dockerfile" -t "$image:${{ github.sha }}" -t "$image:latest" .
+            docker push --all-tags "$image"
+          done
