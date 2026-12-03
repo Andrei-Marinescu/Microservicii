@@ -1,5 +1,7 @@
 # Proiectul 4: Integrare – Comunicare și securitate între servicii
 
+[![CI/CD](https://github.com/Andrei-Marinescu/Microservicii/actions/workflows/ci.yml/badge.svg)](https://github.com/Andrei-Marinescu/Microservicii/actions/workflows/ci.yml)
+
 Un magazin online minimal, construit din patru microservicii .NET, care arată cum se leagă serviciile între ele și cu
 sisteme externe: comunicare sincronă (REST și gRPC), comunicare asincronă (RabbitMQ), securitate (Keycloak, JWT, mTLS),
 plăți prin Stripe în mediul de test, notificări prin email și SMS, teste de contract (Pact) și un pipeline CI/CD.
@@ -37,6 +39,7 @@ flowchart LR
 | Teste de contract Pact | `tests/*` (consumator și furnizor, HTTP și mesaje); contractele se scriu în `pacts/` |
 | CI/CD cu GitHub Actions | `.github/workflows/ci.yml` (compilare, teste, Pact, AsyncAPI, test end-to-end, imagini în GHCR) |
 | Documentație OpenAPI / AsyncAPI | Swagger UI în fiecare serviciu REST; `docs/openapi/*.json`; `docs/asyncapi.yaml` |
+| Documentația aplicației | `docs/documentatie-aplicatie.pdf` |
 
 ## Pornire
 
