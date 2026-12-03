@@ -99,6 +99,18 @@ jobs:
           name: openapi
           path: openapi/*.json
 
+      - name: Dovezi din jurnale (mTLS, outbox, plăți, notificări)
+        run: |
+          echo "--- Inventory Service (apeluri gRPC cu certificat mTLS și token) ---"
+          docker compose logs --no-color inventory-service | grep "Rezervare stoc" | tail -3
+          echo "--- Order Service (outbox, PaymentCompleted) ---"
+          docker compose logs --no-color order-service | grep -E "outbox|plătită" | tail -6
+          echo "--- Payment Service ---"
+          docker compose logs --no-color payment-service | grep -E "Plata" | tail -3
+          echo "--- Notification Service (email și SMS) ---"
+          docker compose logs --no-color notification-service | grep -E "Email trimis|SMS către" | tail -6
+          for f in openapi/*.json; do echo "=== BEGIN $f ==="; jq -c . "$f"; echo "=== END $f ==="; done
+
       - name: Jurnalele containerelor (la eșec)
         if: failure()
         run: docker compose logs --no-color

@@ -91,4 +91,29 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ORDER/api/orders" \
 [ "$code" = "400" ] || fail "Așteptam 400, am primit $code"
 echo "✓ 400"
 
+step "mTLS: fără certificat de client, Inventory Service refuză conexiunea"
+NETWORK=${COMPOSE_NETWORK:-integrare-microservicii_default}
+CERTS_VOLUME=${CERTS_VOLUME:-integrare-microservicii_certs}
+if docker run --rm --network "$NETWORK" curlimages/curl:latest -sk --max-time 10 -o /dev/null https://inventory-service:8443/; then
+  fail "Conexiunea fără certificat de client a fost acceptată"
+fi
+echo "✓ conexiune refuzată"
+
+GRPCURL=(docker run --rm --network "$NETWORK" -v "$CERTS_VOLUME:/certs:ro" -v "$PWD/protos:/protos:ro"
+  fullstorydev/grpcurl:latest -cacert /certs/ca.crt -cert /certs/order-service.crt -key /certs/order-service.key
+  -import-path /protos -proto inventory.proto)
+
+step "gRPC cu certificat valid, dar fără token JWT → Unauthenticated"
+out=$("${GRPCURL[@]}" -d '{"product_id":"P-100"}' inventory-service:8443 inventory.v1.Inventory/GetProduct 2>&1 || true)
+echo "$out"
+echo "$out" | grep -q "Unauthenticated" || fail "Așteptam Unauthenticated"
+echo "✓ Unauthenticated"
+
+step "gRPC cu certificat valid și token de serviciu (client credentials) → răspuns"
+SERVICE_TOKEN=$(curl -fsS -X POST "$KEYCLOAK/realms/shop/protocol/openid-connect/token" \
+  -d grant_type=client_credentials -d client_id=order-service -d client_secret=order-service-secret | jq -r .access_token)
+"${GRPCURL[@]}" -H "authorization: Bearer $SERVICE_TOKEN" -d '{"product_id":"P-100"}' \
+  inventory-service:8443 inventory.v1.Inventory/GetProduct
+echo "✓ apel gRPC autorizat"
+
 printf '\nToate verificările end-to-end au trecut.\n'
