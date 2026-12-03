@@ -25,7 +25,7 @@ public static class Correlation
             context.Response.Headers[HeaderName] = correlationId;
 
             var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Correlation");
-            using (logger.BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlationId }))
+            using (logger.BeginScope("CorrelationId:{CorrelationId}", correlationId))
             {
                 await next(context);
             }

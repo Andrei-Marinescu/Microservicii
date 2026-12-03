@@ -92,11 +92,7 @@ public abstract class EventConsumer<T> : BackgroundService
                 return;
             }
 
-            using (Logger.BeginScope(new Dictionary<string, object?>
-                   {
-                       ["CorrelationId"] = envelope.CorrelationId,
-                       ["MessageId"] = envelope.Id,
-                   }))
+            using (Logger.BeginScope("CorrelationId:{CorrelationId} MessageId:{MessageId}", envelope.CorrelationId, envelope.Id))
             {
                 await HandleAsync(scope.ServiceProvider, envelope, cancellationToken);
             }
