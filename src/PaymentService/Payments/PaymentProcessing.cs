@@ -1,5 +1,6 @@
 using Shop.Shared.Messaging;
 using Stripe;
+using EventTypes = Shop.Shared.Messaging.EventTypes;
 
 namespace PaymentService.Payments;
 
