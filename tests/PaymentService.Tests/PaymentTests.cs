@@ -76,6 +76,7 @@ public sealed class StripeWebhookHandlerTests
           "created": 1764756000,
           "livemode": false,
           "pending_webhooks": 1,
+          "request": { "id": null, "idempotency_key": null },
           "type": "payment_intent.succeeded",
           "data": {
             "object": {
