@@ -37,6 +37,35 @@ TOKEN=$(curl -fsS -X POST "$KEYCLOAK/realms/shop/protocol/openid-connect/token" 
 [ -n "$TOKEN" ] && [ "$TOKEN" != "null" ] || fail "Nu am primit token"
 echo "✓ token primit"
 
+step "Flux OAuth 2.0 cu cod de autorizare + PKCE (clientul swagger-ui, ca în Swagger UI)"
+REDIRECT="http://localhost:5001/swagger/oauth2-redirect.html"
+VERIFIER=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+CHALLENGE=$(printf '%s' "$VERIFIER" | openssl dgst -sha256 -binary | base64 | tr '+/' '-_' | tr -d '=\n')
+JAR=$(mktemp)
+# Fără code_challenge, Keycloak refuză cererea (PKCE este obligatoriu pentru acest client).
+location=$(curl -s -o /dev/null -w '%{redirect_url}' -G "$KEYCLOAK/realms/shop/protocol/openid-connect/auth" \
+  --data-urlencode client_id=swagger-ui --data-urlencode response_type=code --data-urlencode "scope=openid email" \
+  --data-urlencode "redirect_uri=$REDIRECT")
+echo "$location" | grep -q "error=" || fail "Cererea fără PKCE a fost acceptată"
+echo "✓ cererea fără PKCE este refuzată"
+login_page=$(curl -fsS -c "$JAR" -b "$JAR" -G "$KEYCLOAK/realms/shop/protocol/openid-connect/auth" \
+  --data-urlencode client_id=swagger-ui --data-urlencode response_type=code --data-urlencode "scope=openid email" \
+  --data-urlencode "redirect_uri=$REDIRECT" --data-urlencode "code_challenge=$CHALLENGE" \
+  --data-urlencode code_challenge_method=S256 --data-urlencode state=e2e)
+action=$(echo "$login_page" | grep -o 'action="[^"]*"' | head -1 | sed -e 's/^action="//' -e 's/"$//' -e 's/&amp;/\&/g')
+[ -n "$action" ] || fail "Nu am găsit formularul de autentificare Keycloak"
+location=$(curl -s -o /dev/null -w '%{redirect_url}' -c "$JAR" -b "$JAR" -X POST "$action" \
+  --data-urlencode username=ana --data-urlencode 'password=Parola123!' --data-urlencode credentialId=)
+code=$(echo "$location" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
+[ -n "$code" ] || fail "Keycloak nu a întors codul de autorizare (redirect: $location)"
+PKCE_TOKEN=$(curl -fsS -X POST "$KEYCLOAK/realms/shop/protocol/openid-connect/token" \
+  -d grant_type=authorization_code -d client_id=swagger-ui --data-urlencode "code=$code" \
+  --data-urlencode "redirect_uri=$REDIRECT" --data-urlencode "code_verifier=$VERIFIER" | jq -r .access_token)
+[ -n "$PKCE_TOKEN" ] && [ "$PKCE_TOKEN" != "null" ] || fail "Schimbul codului pe token a eșuat"
+curl -fsS -o /dev/null "$ORDER/api/orders" -H "Authorization: Bearer $PKCE_TOKEN" || fail "Token-ul obținut prin PKCE nu este acceptat"
+echo "✓ autentificare cu cod + PKCE, token acceptat de Order Service"
+rm -f "$JAR"
+
 step "Fără token, cererea este respinsă (401)"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ORDER/api/orders" -H 'Content-Type: application/json' \
   -d '{"items":[{"productId":"P-100","quantity":1}]}')

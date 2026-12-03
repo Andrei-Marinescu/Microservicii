@@ -1,0 +1,5 @@
+# Scripturile shell trebuie să păstreze capetele de linie Unix și pe Windows.
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
